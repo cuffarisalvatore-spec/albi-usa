@@ -451,6 +451,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <button type="button" class="btn" id="btn-slim">Riduci le copertine salvate</button>
       <button type="button" class="btn" id="btn-export">Esporta CSV</button>
       <button type="button" class="btn" id="btn-labs">Stampa frontespizi dei box…</button>
+      <button type="button" class="btn" id="btn-diag">Diagnostica velocità…</button>
     </div>
     <div class="actions cols">
       <button type="button" class="btn" id="btn-bk">Esporta backup</button>
@@ -459,7 +460,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <button type="button" class="btn" id="btn-out">Esci</button>
     </div>
     <p class="hint" id="acct"></p>
-    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX USA · versione 1.2</p>
+    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX USA · versione 1.5</p>
     <div class="seg" id="theme-seg" role="group" aria-label="Tema dell’app"><button type="button" data-theme-mode="auto">Sistema</button><button type="button" data-theme-mode="light">Chiaro</button><button type="button" data-theme-mode="dark">Scuro</button></div>
     <input type="file" id="in-bk" accept=".json,application/json" hidden>
     <div class="card" id="csvpanel" hidden>
@@ -500,6 +501,14 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
     <div class="actions"><button type="button" class="btn small" id="lab-all">Tutti</button><button type="button" class="btn small" id="lab-none">Nessuno</button></div>
     <div id="lab-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px;margin:10px 0"></div>
     <button type="button" class="btn primary" id="lab-go">Stampa</button>
+  </div>
+</div>
+<div id="diag-bg" class="sheet-bg" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="diag-title">
+    <div class="labrow"><h2 id="diag-title">Diagnostica velocità</h2><button type="button" class="btn text" id="diag-close">Chiudi</button></div>
+    <p class="hint">Misure prese su questo telefono. Scorri un po’ la lista, poi riapri questa pagina; «Prova miniature» carica 60 copertine a campione e misura i tempi.</p>
+    <pre id="diag-out" style="white-space:pre-wrap;font:12px/1.45 ui-monospace,monospace;background:var(--card,#f4f4f4);border:1px solid var(--line,#ccc);border-radius:10px;padding:10px;margin:8px 0;max-height:50vh;overflow:auto"></pre>
+    <div class="actions"><button type="button" class="btn small" id="diag-test">Prova miniature</button><button type="button" class="btn small" id="diag-copy">Copia</button><button type="button" class="btn small" id="diag-reset">Azzera misure</button></div>
   </div>
 </div>
 <div id="sheet-bg" class="sheet-bg" hidden>
@@ -677,7 +686,9 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   }
   function uid() { return (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2); }
   function numLabel(n) { return !n ? 'volume unico' : isNum(n) ? 'n. ' + n : n; }
-  function cmp(a, b) { return a.collana.localeCompare(b.collana, 'it') || a.numero.localeCompare(b.numero, 'it', { numeric: true }); }
+  // un solo confrontatore riusato: localeCompare con la lingua crea ogni volta un confrontatore nuovo, e su 5800 albi sul telefono pesa
+  var COLL = new Intl.Collator('it'), COLLN = new Intl.Collator('it', { numeric: true });
+  function cmp(a, b) { return COLL.compare(a.collana, b.collana) || COLLN.compare(a.numero, b.numero); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
   /* tasto/gesto "indietro" di Android (e del browser): ogni livello aperto (scheda, serie, selezione, ricerca, tab) occupa una voce della cronologia */
@@ -769,15 +780,94 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
     return a.coverId ? CFG.url.replace(/\/+$/, '') + '/storage/v1/object/public/covers-usa/' + a.coverId : null;
   }
   // immagine di copertina: le copertine remote si chiedono in modalità CORS, così il telefono le tiene in cache con il loro peso reale
-  function covImg(u, onFail, alt) {
-    var img = h('img', { alt: alt || '', loading: 'lazy', decoding: 'async' }), retried = false;
+  // caricamento pigro «fatto in casa»: la copertina parte solo se l'immagine resta in vista un attimo, e se esce prima di arrivare la richiesta si annulla (scorrendo in fretta non si accodano centinaia di richieste inutili)
+  /* ---------- diagnostica velocità ---------- */
+  var DG = { marks: [], cov: [], seen: {}, test: null };
+  function dmark(n) { if (DG.seen[n]) return; DG.seen[n] = 1; DG.marks.push([n, Math.round(performance.now())]); }
+  try { performance.setResourceTimingBufferSize(3000); } catch (e) {}
+  dmark('script avviato');
+  try { if (navigator.serviceWorker) navigator.serviceWorker.ready.then(function () { dmark('service worker pronto'); }); } catch (e) {}
+  function med(a) { if (!a.length) return null; var b = a.slice().sort(function (x, y) { return x - y; }); return b[Math.floor(b.length / 2)]; }
+  function pct(a, q) { if (!a.length) return null; var b = a.slice().sort(function (x, y) { return x - y; }); return b[Math.min(b.length - 1, Math.floor(b.length * q))]; }
+  function diagText() {
+    var L = [], nav = (performance.getEntriesByType('navigation') || [])[0];
+    L.push('Albi: ' + listAll().length + ' · schermo ×' + (window.devicePixelRatio || 1) + ' · ' + (navigator.hardwareConcurrency || '?') + ' core');
+    L.push('Service worker attivo: ' + (navigator.serviceWorker && navigator.serviceWorker.controller ? 'sì' : 'no'));
+    L.push('', 'AVVIO (ms dall’apertura):');
+    if (nav) { L.push('  pagina scaricata ' + Math.round(nav.responseEnd)); L.push('  pagina pronta ' + Math.round(nav.domContentLoadedEventEnd)); }
+    DG.marks.forEach(function (m) { L.push('  ' + m[0] + ' ' + m[1]); });
+    L.push('', 'COPERTINE scorrendo (' + DG.cov.length + ' misurate):');
+    if (DG.cov.length) L.push('  da richiesta a immagine: mediana ' + med(DG.cov) + ' ms · 90% sotto ' + pct(DG.cov, 0.9) + ' ms · max ' + Math.max.apply(null, DG.cov));
+    else L.push('  ancora nessuna: scorri la lista');
+    var rs = (performance.getEntriesByType('resource') || []).filter(function (r) { return r.initiatorType === 'img' && r.name.indexOf('/storage/v1/object/public/') >= 0; });
+    if (rs.length) {
+      var sw = rs.filter(function (r) { return r.workerStart > 0; });
+      L.push('  richieste di immagini: ' + rs.length + ' (passate dal service worker: ' + sw.length + ')');
+      var swt = sw.map(function (r) { return r.responseStart - r.workerStart; }).filter(function (x) { return x >= 0; });
+      if (swt.length) L.push('  tempo nel service worker: mediana ' + Math.round(med(swt)) + ' ms · 90% sotto ' + Math.round(pct(swt, 0.9)) + ' ms');
+      var net = rs.filter(function (r) { return r.transferSize > 0; }).length;
+      L.push('  scaricate dalla rete: ' + net + ' · dalla memoria del telefono: ' + (rs.length - net));
+    }
+    if (DG.test) {
+      var T = DG.test;
+      L.push('', 'PROVA MINIATURE (' + T.n + ' a campione, 6 alla volta):');
+      L.push('  tempo totale ' + T.tot + ' ms · mediana per immagine ' + T.med + ' ms · 90% sotto ' + T.p90 + ' ms · errori ' + T.err);
+    }
+    return L.join('\n');
+  }
+  function diagShow() { $('#diag-out').textContent = diagText(); }
+  function openDiag() { diagShow(); $('#diag-bg').hidden = false; layerOpen('diag', closeDiag); }
+  function closeDiag() { $('#diag-bg').hidden = true; layerShut('diag'); }
+  function diagTest() {
+    var cand = listAll().filter(function (a) { return !a.cover && a.coverId; });
+    if (cand.length < 5) { toast('Servono albi con copertina'); return; }
+    var pick = [], seen = {};
+    while (pick.length < Math.min(60, cand.length)) { var a = cand[Math.floor(Math.random() * cand.length)]; if (!seen[a.id]) { seen[a.id] = 1; pick.push(a); } }
+    var btn = $('#diag-test'); btn.disabled = true; btn.textContent = 'Misuro…';
+    var times = [], err = 0, idx = 0, t0 = performance.now(), run = 0;
+    function one() {
+      var a = pick[idx++]; if (!a) { if (--run === 0) fin(); return; }
+      var u = coverSrc(a), tu = noThumb.has(a.coverId) ? u : u.slice(0, u.length - a.coverId.length) + thumbPath(a.coverId);
+      var im = new Image(), t1 = performance.now(); im.crossOrigin = 'anonymous';
+      im.onload = function () { times.push(Math.round(performance.now() - t1)); one(); };
+      im.onerror = function () { err++; one(); };
+      im.src = tu;
+    }
+    function fin() {
+      DG.test = { n: pick.length, tot: Math.round(performance.now() - t0), med: med(times), p90: pct(times, 0.9), err: err };
+      btn.disabled = false; btn.textContent = 'Prova miniature'; diagShow();
+    }
+    for (var k = 0; k < 6; k++) { run++; one(); }
+  }
+  var lazyObs = null;
+  function lazyLoad(img, u) {
+    if (!('IntersectionObserver' in window)) { img.src = u; return; }
+    if (!lazyObs) lazyObs = new IntersectionObserver(function (es) {
+      es.forEach(function (e) {
+        var im = e.target;
+        if (e.isIntersecting) {
+          if (!im.getAttribute('src') && im.__u) { clearTimeout(im.__t); im.__t = setTimeout(function () { if (im.__u) { im.__ts = performance.now(); im.src = im.__u; } }, 120); }
+        } else {
+          clearTimeout(im.__t);
+          if (im.getAttribute('src') && !im.complete) im.removeAttribute('src');
+        }
+      });
+    }, { rootMargin: '400px 0px' });
+    img.__u = u;
+    var done = function () { img.__u = null; clearTimeout(img.__t); lazyObs.unobserve(img); };
+    img.addEventListener('load', function () { if (img.__ts) { DG.cov.push(Math.round(performance.now() - img.__ts)); if (DG.cov.length > 400) DG.cov.shift(); dmark('prima copertina'); } });
+    img.addEventListener('load', done); img.addEventListener('error', done);
+    lazyObs.observe(img);
+  }
+  function covImg(u, onFail, alt, lazy) {
+    var img = h('img', { alt: alt || '', decoding: 'async' }), retried = false;
     var remote = /^https?:/i.test(u);
     if (remote) img.crossOrigin = 'anonymous';
     img.onerror = function () {
       if (remote && !retried) { retried = true; img.removeAttribute('crossorigin'); img.src = u; return; }
       if (onFail) onFail();
     };
-    img.src = u;
+    if (lazy) lazyLoad(img, u); else img.src = u;
     return img;
   }
   // miniature: accanto a ogni copertina sul server c'è <nome>_t.jpg (lato lungo 480 px, circa 25 KB)
@@ -799,13 +889,13 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
   function covThumb(a, onFail) {
     var full = coverSrc(a);
     if (!full) return null;
-    if (a.cover || !a.coverId || noThumb.has(a.coverId)) return covImg(full, onFail);
+    if (a.cover || !a.coverId || noThumb.has(a.coverId)) return covImg(full, onFail, '', true);
     var tu = CFG.url.replace(/\/+$/, '') + '/storage/v1/object/public/covers-usa/' + thumbPath(a.coverId), id = a.coverId;
     var img = covImg(tu, function () {
       noThumb.add(id);
-      var i2 = covImg(full, onFail);
+      var i2 = covImg(full, onFail, '', true);
       if (img.parentNode) img.replaceWith(i2); else onFail && onFail();
-    });
+    }, '', true);
     return img;
   }
   function dropUrl(id) { var c = urlCache.get(id); if (c) { URL.revokeObjectURL(c.url); urlCache.delete(id); } }
@@ -1811,13 +1901,30 @@ var E5 = (function () {
     }
     return wrap;
   }
+  // lista a blocchi: con migliaia di albi sul telefono si disegna solo l'inizio e il resto si aggiunge scorrendo
+  var CHUNK = 60, shownN = CHUNK, lastSig = '', moreObs = null;
+  function chunkRender(parent, total, build, sentinelParent) {
+    var i = 0, sp = sentinelParent || parent, s = null;
+    function upto(n) { n = Math.min(total, n); for (; i < n; i++) { var el = build(i); if (el) { if (s && s.parentNode === parent) parent.insertBefore(el, s); else parent.append(el); } } }
+    if (!('IntersectionObserver' in window)) { upto(total); return; }
+    upto(shownN);
+    if (i >= total) return;
+    s = h('div', { class: 'more', 'aria-hidden': 'true' }); sp.append(s);
+    moreObs = new IntersectionObserver(function (es) {
+      if (!es[0].isIntersecting) return;
+      upto(i + CHUNK); shownN = Math.max(shownN, i);
+      if (i >= total) { moreObs.disconnect(); moreObs = null; s.remove(); return; }
+      moreObs.unobserve(s); moreObs.observe(s);
+    }, { rootMargin: '1500px 0px' });
+    moreObs.observe(s);
+  }
   function renderList() {
     var all = listAll();
     var inBox = all.filter(function (a) { return a.box; }).length;
     $('#prog-t').textContent = all.length ? 'Messi in box: ' + inBox + ' di ' + all.length : 'Nessun albo';
     $('#prog-b').style.width = all.length ? Math.round(inBox / all.length * 100) + '%' : '0%';
     var sel = $('#fbox'), cur = sel.value;
-    var boxes = Array.from(new Set(all.map(function (a) { return a.box; }).filter(Boolean))).sort(function (x, y) { return x.localeCompare(y, 'it', { numeric: true }); });
+    var boxes = Array.from(new Set(all.map(function (a) { return a.box; }).filter(Boolean))).sort(COLLN.compare);
     sel.textContent = '';
     sel.append(h('option', { value: '', text: 'Tutti i box' }), h('option', { value: '__none', text: 'Senza box' }));
     boxes.forEach(function (b) { sel.append(h('option', { value: b, text: boxLabel(b) })); });
@@ -1828,6 +1935,9 @@ var E5 = (function () {
       if (bx === '__none' ? !!a.box : (bx && a.box !== bx)) return false;
       return !q || [a.collana, a.numero, a.editore, a.box, a.anno, a.titolo].join(' ').toLowerCase().indexOf(q) >= 0;
     }).sort(cmp);
+    var sig = [q, bx, cv, selMode ? 'sel' : viewMode].join('|');
+    if (sig !== lastSig) { lastSig = sig; shownN = CHUNK; }
+    if (moreObs) { moreObs.disconnect(); moreObs = null; }
     var g = $('#groups');
     g.textContent = '';
     if (!all.length) {
@@ -1841,9 +1951,10 @@ var E5 = (function () {
       if (asMode === 'box') {
         var byBox = new Map();
         items.forEach(function (a) { if (!a.box) return; if (!byBox.has(a.box)) byBox.set(a.box, []); byBox.get(a.box).push(a); });
-        var bkeys = Array.from(byBox.keys()).sort(function (x, y) { return x.localeCompare(y, 'it', { numeric: true }); });
+        var bkeys = Array.from(byBox.keys()).sort(COLLN.compare);
         if (!bkeys.length) g.append(h('p', { class: 'hint', text: 'Nessun box con albi.' }));
-        bkeys.forEach(function (b) {
+        chunkRender(g, bkeys.length, function (bi) {
+          var b = bkeys[bi];
           var barr = byBox.get(b), bid = 'b:' + b, bopen = isOpen(bid, filtering), sg = groupBy(barr);
           var head = h('button', { type: 'button', class: 'gh', 'aria-expanded': String(bopen), onclick: function () { toggleOpen(bid, filtering); } },
             h('span', { class: 'tl' }, boxCover(barr), h('span', { class: 't', text: boxLabel(b) })),
@@ -1856,15 +1967,16 @@ var E5 = (function () {
             sg.forEach(function (arr, k) { inner.append(serieEl(arr, 's:' + b + '|' + k, filtering, false)); });
             wrap.append(inner);
           }
-          g.append(wrap);
+          return wrap;
         });
       } else {
-        var groups = groupBy(items);
-        if (asMode === 'grid') g.append(h('div', { class: 'grid3' }));
-        groups.forEach(function (arr, k) {
-          if (asMode === 'grid') { g.firstChild.append(tileEl(arr)); return; }
-          g.append(serieEl(arr, k, filtering, true));
-        });
+        var groups = groupBy(items), gk = Array.from(groups.keys());
+        var gridEl = null;
+        if (asMode === 'grid') { gridEl = h('div', { class: 'grid3' }); g.append(gridEl); }
+        chunkRender(gridEl || g, gk.length, function (i) {
+          var arr = groups.get(gk[i]);
+          return asMode === 'grid' ? tileEl(arr) : serieEl(arr, gk[i], filtering, true);
+        }, g);
       }
     }
     lastVisible = items;
@@ -2736,12 +2848,20 @@ var E5 = (function () {
 
   /* ---------- insieme ---------- */
   function scheduleRender() { if (renderQueued) return; renderQueued = true; requestAnimationFrame(function () { renderQueued = false; renderAll(); }); }
-  function renderAll() {
-    function fill(el, vals) { el.textContent = ''; Array.from(new Set(vals)).sort(function (a, b) { return a.localeCompare(b, 'it', { numeric: true }); }).forEach(function (v) { el.append(h('option', { value: v })); }); }
+  var listsDirty = true;
+  function fillLists() {
+    listsDirty = false;
+    function fill(el, vals) { el.textContent = ''; Array.from(new Set(vals)).sort(COLLN.compare).forEach(function (v) { el.append(h('option', { value: v })); }); }
     var all = listAll();
     fill($('#dl-col'), all.map(function (a) { return a.collana; }));
     fill($('#dl-ed'), all.map(function (a) { return a.editore; }));
     fill($('#dl-box'), all.map(function (a) { return a.box; }).filter(Boolean));
+  }
+  document.addEventListener('focusin', function (e) { var t = e.target; if (listsDirty && t && t.getAttribute && t.getAttribute('list')) fillLists(); });
+  function renderAll() {
+    var all = listAll();
+    listsDirty = true; // i suggerimenti (collana, editore, box) si preparano solo quando tocchi un campo che li usa
+    var ae = document.activeElement; if (ae && ae.getAttribute && ae.getAttribute('list')) fillLists();
     renderMatches(); renderRecent(); renderList(); renderQueue(); renderSync();
     if (editId) renderSheetCover();
     var inBox = all.filter(function (a) { return a.box; }).length;
@@ -2889,6 +3009,11 @@ var E5 = (function () {
   $('#scan-manual').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); if (applyScan($('#scan-manual').value)) closeScan(); } });
   $('#btn-thumbs').addEventListener('click', makeThumbs);
   $('#btn-labs').addEventListener('click', openLabs);
+  $('#btn-diag').addEventListener('click', openDiag);
+  $('#diag-close').addEventListener('click', closeDiag);
+  $('#diag-test').addEventListener('click', diagTest);
+  $('#diag-reset').addEventListener('click', function () { DG.cov = []; DG.test = null; try { performance.clearResourceTimings(); } catch (e) {} diagShow(); });
+  $('#diag-copy').addEventListener('click', function () { var t = diagText(); try { navigator.clipboard.writeText(t).then(function () { toast('Copiato'); }, function () { toast('Non riesco a copiare'); }); } catch (e) { toast('Non riesco a copiare'); } });
   $('#lab-close').addEventListener('click', closeLabs);
   $('#lab-go').addEventListener('click', printLabs);
   $('#lab-all').addEventListener('click', function () { document.querySelectorAll('#lab-list input').forEach(function (c) { c.checked = true; }); labUpd(); });
@@ -2999,6 +3124,7 @@ var E5 = (function () {
         if (!a.trash) a.trash = [];
         store.set(a.id, a);
       });
+      dmark('dati letti dal telefono');
       var m = await tx('meta', 'readonly', function (s) { return s.get('box'); });
       if (m && m.v) $('#f-box').value = cleanBox(m.v);
       try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* facoltativo */ }
@@ -3008,7 +3134,7 @@ var E5 = (function () {
       b.textContent = 'Questo browser non permette di conservare i dati sul dispositivo: restano solo quelli sincronizzati. Se la rete cade, quello che inserisci si perde.';
       b.hidden = false;
     }
-    renderAll();
+    renderAll(); dmark('lista disegnata');
     connect();
     handleShared();
   })();
