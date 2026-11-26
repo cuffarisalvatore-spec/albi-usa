@@ -460,7 +460,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible,button:focus-vis
       <button type="button" class="btn" id="btn-out">Esci</button>
     </div>
     <p class="hint" id="acct"></p>
-    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX USA · versione 1.5</p>
+    <p class="hint" style="text-align:center;margin:4px 0 0">inBOX USA · versione 1.6</p>
     <div class="seg" id="theme-seg" role="group" aria-label="Tema dell’app"><button type="button" data-theme-mode="auto">Sistema</button><button type="button" data-theme-mode="light">Chiaro</button><button type="button" data-theme-mode="dark">Scuro</button></div>
     <input type="file" id="in-bk" accept=".json,application/json" hidden>
     <div class="card" id="csvpanel" hidden>
@@ -2715,7 +2715,7 @@ var E5 = (function () {
     var total = urls.length, missing = [];
     for (var qi = 0; qi < urls.length; qi++) {
       var hit = null;
-      try { hit = await caches.match(urls[qi], { ignoreSearch: true }); } catch (e) {}
+      try { hit = await caches.match(urls[qi]); } catch (e) {}
       if (!hit || hit.type === 'opaque') missing.push(urls[qi]);
     }
     urls = missing;
